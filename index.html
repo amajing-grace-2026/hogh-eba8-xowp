@@ -31,6 +31,11 @@
     <div class="card warn" id="keyWarn" hidden>
       Masukkan <b>API key Gemini</b> dulu di <a href="#" data-open-settings>Pengaturan</a> (gratis dari Google AI Studio). Ketik <code>DEMO</code> untuk mencoba tanpa key.
     </div>
+    <div class="card warn" id="permCard" hidden>
+      <b>📁 Izinkan akses folder "Amajing Notulen"</b>
+      <p class="muted small">Browser meminta izin ulang setiap kali aplikasi dibuka (kecuali kamu pilih "Izinkan setiap kunjungan").</p>
+      <button class="btn primary" id="btnPerm">Izinkan akses folder</button>
+    </div>
     <div class="card" id="recoverCard" hidden>
       <b>Ada rekaman yang belum selesai disimpan.</b>
       <p class="muted small" id="recoverInfo"></p>
@@ -166,6 +171,11 @@
 <div class="sheet-bg" id="settingsBg" hidden>
   <div class="sheet" role="dialog" aria-modal="true" aria-labelledby="setTitle">
     <div class="sheet-head"><h3 id="setTitle">Pengaturan</h3><button class="icon-btn" id="setClose" aria-label="Tutup">✕</button></div>
+    <div class="folder-box">
+      <b>📁 Folder penyimpanan</b>
+      <div class="small" id="sFolder"></div>
+      <div class="row"><button class="btn" id="sFolderPick" type="button">Pilih / ganti folder</button></div>
+    </div>
     <label>API key Gemini
       <div class="row"><input id="sKey" type="password" autocomplete="off" placeholder="AIza…  (atau DEMO)"><button class="btn ghost" id="sKeyShow" type="button">👁</button></div>
     </label>
@@ -188,6 +198,32 @@
     <hr>
     <p class="muted small"><b>Tips di HP:</b> layar dijaga tetap menyala selama merekam. Jangan pindah aplikasi terlalu lama — beberapa HP menghentikan mikrofon di latar belakang. Pasang ke layar utama lewat menu browser → <i>Tambahkan ke layar utama</i>.</p>
     <p class="muted small">Versi <span id="ver"></span></p>
+  </div>
+</div>
+
+<!-- ============ PILIH FOLDER (pertama kali) ============ -->
+<div class="sheet-bg" id="setupBg" hidden>
+  <div class="sheet" role="dialog" aria-modal="true" aria-labelledby="setupTitle">
+    <div class="center"><img src="brand/ikon.svg" alt="" width="64" height="64"></div>
+    <h3 id="setupTitle" class="center">Selamat datang di Amajing Notulen</h3>
+    <div id="setupYes">
+      <p>Pilih <b>lokasi penyimpanan</b>. Di sana akan dibuat folder baru <b>"Amajing Notulen"</b> berisi semua rekaman dan datanya:</p>
+      <pre class="tree">📁 Amajing Notulen
+ └─ 📁 2026-11-26 09.30 - Rapat Evaluasi Penjualan
+     ├─ 🎙 Rekaman.webm
+     ├─ 📄 Notulen Rapat.docx
+     ├─ 🎬 Subtitle - asli.srt / Indonesia.srt
+     ├─ 📝 Transkrip.txt
+     └─ ⚙ data.json</pre>
+      <p class="muted small" id="setupTip"></p>
+      <button class="btn primary wide" id="setupPick">📁 Pilih lokasi folder…</button>
+      <button class="btn ghost wide" id="setupSkip">Nanti saja (simpan di memori aplikasi)</button>
+    </div>
+    <div id="setupNo" hidden>
+      <p>Browser ini <b>belum bisa memilih folder</b> (misalnya Safari di iPhone/iPad atau Firefox). Rekaman disimpan di <b>memori aplikasi</b> di perangkat ini.</p>
+      <p class="muted small">Untuk menyimpan file Word, subtitle, atau audio ke penyimpanan HP, pakai tombol <b>Unduh</b> di halaman Hasil — di iPhone pilih <i>Simpan ke File</i> lalu folder "Amajing Notulen". Agar bisa memilih folder otomatis, buka aplikasi ini di <b>Chrome</b> (Android/laptop) atau <b>Edge</b>.</p>
+      <button class="btn primary wide" id="setupOk">Mengerti</button>
+    </div>
   </div>
 </div>
 

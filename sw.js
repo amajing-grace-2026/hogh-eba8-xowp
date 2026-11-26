@@ -1,5 +1,5 @@
 // Amajing Notulen service worker — ganti CACHE_NAME setiap rilis
-const CACHE_NAME = 'amajing-notulen-v1';
+const CACHE_NAME = 'amajing-notulen-v2';
 const SHELL = [
   './', './index.html', './style.css', './app.js', './docx.js', './manifest.json',
   './brand/ikon.svg', './brand/ikon-192.png', './brand/ikon-512.png',

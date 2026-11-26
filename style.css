@@ -139,6 +139,10 @@ audio { width: 100%; margin-top: 10px; }
 .sheet { background: var(--card); width: 100%; max-width: 560px; max-height: 92vh; overflow: auto; border-radius: 20px 20px 0 0; padding: 16px 18px calc(18px + env(safe-area-inset-bottom)); }
 @media (min-width: 700px) { .sheet-bg { align-items: center; } .sheet { border-radius: 20px; } }
 .sheet-head { display: flex; justify-content: space-between; align-items: center; }
+.btn.wide { display: block; width: 100%; margin-top: 10px; }
+.tree { background: var(--card2); border: 1px solid var(--line); border-radius: 12px; padding: 10px 12px; font-size: 13px; line-height: 1.6; overflow-x: auto; white-space: pre; }
+.folder-box { background: var(--card2); border: 1px solid var(--line); border-radius: 12px; padding: 10px 12px; margin: 8px 0 12px; }
+.folder-box .small { margin-top: 4px; word-break: break-word; }
 .toast { position: fixed; left: 50%; bottom: calc(20px + env(safe-area-inset-bottom)); transform: translateX(-50%); background: #e9ecf2; color: #111; padding: 10px 16px; border-radius: 12px; z-index: 30; max-width: 90vw; font-size: 14px; box-shadow: 0 6px 20px #0006; }
 .toast.err { background: var(--red); color: #fff; }
 

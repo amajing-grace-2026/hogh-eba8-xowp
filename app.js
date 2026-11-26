@@ -4,7 +4,7 @@
  * supaya tidak hilang kalau HP/browser mati di tengah rapat. */
 (function () {
   'use strict';
-  const VERSION = '1.0.0';
+  const VERSION = '1.1.0';
   const GEM = 'https://generativelanguage.googleapis.com/v1beta/';
   const GEM_UP = 'https://generativelanguage.googleapis.com/upload/v1beta/files';
 
@@ -38,7 +38,7 @@
   }
   const fmtDate = (d) => new Date(d).toLocaleDateString('id-ID', { weekday: 'long', day: 'numeric', month: 'long', year: 'numeric' });
   const todayISO = () => { const d = new Date(); d.setMinutes(d.getMinutes() - d.getTimezoneOffset()); return d.toISOString().slice(0, 10); };
-  const safeName = (s) => String(s || 'Notulen').replace(/[\\/:*?"<>|]+/g, '').replace(/\s+/g, ' ').trim().slice(0, 80);
+  const safeName = (s) => String(s || 'Notulen').replace(/[\\/:*?"<>|]+/g, '').replace(/\s+/g, ' ').trim().slice(0, 80).replace(/[. ]+$/, '');
   const stripMd = (s) => String(s == null ? '' : s).replace(/\*\*|__|^#+\s*/gm, '').trim();
   function download(blob, name) {
     const a = document.createElement('a'); a.href = URL.createObjectURL(blob); a.download = name;
@@ -61,11 +61,12 @@
   let dbP;
   function db() {
     if (!dbP) dbP = new Promise((res, rej) => {
-      const r = indexedDB.open('amajing-notulen', 1);
+      const r = indexedDB.open('amajing-notulen', 2);
       r.onupgradeneeded = () => {
         const d = r.result;
-        d.createObjectStore('rec', { keyPath: 'id' });
-        d.createObjectStore('chunks', { keyPath: 'k', autoIncrement: true }).createIndex('sid', 'sid');
+        if (!d.objectStoreNames.contains('rec')) d.createObjectStore('rec', { keyPath: 'id' });
+        if (!d.objectStoreNames.contains('chunks')) d.createObjectStore('chunks', { keyPath: 'k', autoIncrement: true }).createIndex('sid', 'sid');
+        if (!d.objectStoreNames.contains('kv')) d.createObjectStore('kv');
       };
       r.onsuccess = () => res(r.result); r.onerror = () => rej(r.error);
     });
@@ -86,6 +87,137 @@
   const chunkAdd = (c) => tx('chunks', 'readwrite', (s) => s.add(c));
   const chunkAll = () => tx('chunks', 'readonly', (s) => s.getAll());
   const chunkClear = () => tx('chunks', 'readwrite', (s) => s.clear());
+  const kvGet = (k) => tx('kv', 'readonly', (s) => s.get(k));
+  const kvSet = (k, v) => tx('kv', 'readwrite', (s) => s.put(v, k));
+
+  /* ================= FOLDER PENYIMPANAN =================
+   * Laptop & HP Android (Chrome/Edge): pengguna memilih lokasi sekali, lalu dibuat folder
+   * "Amajing Notulen". Setiap rekaman = subfolder berisi audio, data.json, Word, SRT, TXT.
+   * Browser tanpa dukungan (iPhone/Safari, Firefox) → disimpan di memori aplikasi. */
+  const FOLDER_NAME = 'Amajing Notulen';
+  const canPickFolder = typeof window.showDirectoryPicker === 'function';
+  const F = { dir: null, ok: false };
+  const folderActive = () => !!(F.dir && F.ok);
+  async function folderInit() {
+    if (!canPickFolder) return;
+    F.dir = (await kvGet('dir').catch(() => null)) || null;
+    if (F.dir) { try { F.ok = (await F.dir.queryPermission({ mode: 'readwrite' })) === 'granted'; } catch { F.ok = false; } }
+  }
+  async function pickFolder() {
+    let base;
+    try { base = await window.showDirectoryPicker({ id: 'amajing-notulen', mode: 'readwrite', startIn: 'documents' }); }
+    catch (e) { if (e.name === 'TypeError') base = await window.showDirectoryPicker({ mode: 'readwrite' }); else throw e; }
+    const dir = base.name === FOLDER_NAME ? base : await base.getDirectoryHandle(FOLDER_NAME, { create: true });
+    F.dir = dir; F.ok = true;
+    await kvSet('dir', dir);
+    S.setupDone = true; S.parentName = base.name === FOLDER_NAME ? '' : base.name; saveSettings();
+    await migrateToFolder();
+    return dir;
+  }
+  // izin baca/tulis harus diminta dari klik pengguna
+  async function ensurePerm() {
+    if (!F.dir) return false;
+    if (F.ok) return true;
+    try { F.ok = (await F.dir.requestPermission({ mode: 'readwrite' })) === 'granted'; } catch { F.ok = false; }
+    updateFolderUI();
+    return F.ok;
+  }
+  const pad2 = (n) => String(n).padStart(2, '0');
+  function dirNameFor(rec) {
+    const d = new Date(rec.created);
+    return `${d.getFullYear()}-${pad2(d.getMonth() + 1)}-${pad2(d.getDate())} ${pad2(d.getHours())}.${pad2(d.getMinutes())} - ${safeName(rec.title).slice(0, 60)}`;
+  }
+  const audioExt = (mime) => (/mp4|m4a|aac/.test(mime) ? 'm4a' : /ogg/.test(mime) ? 'ogg' : /mpeg|mp3/.test(mime) ? 'mp3' : /wav/.test(mime) ? 'wav' : 'webm');
+  async function writeFile(dirH, name, data) {
+    const fh = await dirH.getFileHandle(name, { create: true });
+    const w = await fh.createWritable(); await w.write(data); await w.close();
+  }
+  async function copyDir(src, newName) {
+    const dst = await F.dir.getDirectoryHandle(newName, { create: true });
+    for await (const [n, h] of src.entries()) { if (h.kind === 'file') await writeFile(dst, n, await h.getFile()); }
+    return dst;
+  }
+  async function recDir(rec, create = true) {
+    if (!rec.dir) rec.dir = dirNameFor(rec);
+    return F.dir.getDirectoryHandle(rec.dir, { create });
+  }
+  async function saveToFolder(rec, { outputs = false } = {}) {
+    let d = await recDir(rec);
+    // ganti nama folder mengikuti judul baru (kalau browser mendukung)
+    const want = dirNameFor(rec);
+    if (rec.dir !== want) {
+      try {
+        if (typeof d.move === 'function') { try { await d.move(want); } catch { await copyDir(d, want); await F.dir.removeEntry(rec.dir, { recursive: true }); } }
+        else { await copyDir(d, want); await F.dir.removeEntry(rec.dir, { recursive: true }); }
+        rec.dir = want; d = await recDir(rec);
+      } catch { d = await recDir(rec); /* biarkan nama lama */ }
+    }
+    if (rec.audio && !rec.audioFile) { const name = 'Rekaman.' + audioExt(rec.mime); await writeFile(d, name, rec.audio); rec.audioFile = name; }
+    rec.inFolder = true;
+    const data = Object.assign({}, rec); delete data.audio;
+    await writeFile(d, 'data.json', JSON.stringify(data, null, 1));
+    if (outputs && rec.tr) {
+      await writeFile(d, 'Notulen Rapat.docx', buildDocx(rec, { transcript: true, translation: true, sign: false }));
+      await writeFile(d, 'Subtitle - asli.srt', buildSubs(rec, 'srt-asli'));
+      if (rec.tr.lang && rec.tr.lang.translated) {
+        await writeFile(d, `Subtitle - ${rec.tr.target || 'Indonesia'}.srt`, buildSubs(rec, 'srt-id'));
+        await writeFile(d, 'Subtitle - 2 bahasa.srt', buildSubs(rec, 'srt-dual'));
+      }
+      await writeFile(d, 'Transkrip.txt', rec.title + '\n\n' + transcriptText(rec));
+    }
+  }
+  /** Simpan rekaman: ke folder pilihan (kalau aktif) + catatan ringkas di IndexedDB. */
+  async function saveRec(rec, opts = {}) {
+    if (folderActive()) {
+      try { await saveToFolder(rec, opts); }
+      catch (e) { toast('Gagal menyimpan ke folder: ' + e.message + '. Disimpan di aplikasi.', 'err', 7000); rec.inFolder = !!rec.audioFile; }
+    } else if (F.dir && rec.inFolder && opts.outputs) {
+      toast('Akses folder belum diizinkan — perubahan disimpan di aplikasi dulu.', '', 5000);
+    }
+    const copy = Object.assign({}, rec);
+    if (rec.inFolder && rec.audioFile) copy.audio = null; // audio cukup ada di folder
+    await recPut(copy);
+  }
+  async function getAudio(rec) {
+    if (rec.audio) return rec.audio;
+    if (!rec.inFolder) throw new Error('Audio rekaman ini tidak ditemukan.');
+    if (!(await ensurePerm())) throw new Error('Izinkan akses folder "Amajing Notulen" dulu.');
+    const d = await recDir(rec, false);
+    rec.audio = await (await d.getFileHandle(rec.audioFile)).getFile();
+    return rec.audio;
+  }
+  async function deleteRec(rec) {
+    if (rec.inFolder && rec.dir && F.dir && (await ensurePerm())) {
+      try { await F.dir.removeEntry(rec.dir, { recursive: true }); } catch (e) { if (e.name !== 'NotFoundError') throw e; }
+    }
+    await recDel(rec.id);
+  }
+  // pindahkan rekaman lama (yang masih di memori aplikasi) ke folder
+  async function migrateToFolder() {
+    const list = (await recAll().catch(() => [])).filter((r) => !r.inFolder && r.audio);
+    if (!list.length) return;
+    toast(`Memindahkan ${list.length} rekaman lama ke folder…`, '', 6000);
+    for (const r of list) { await saveRec(r, { outputs: !!r.tr }); }
+    toast(`${list.length} rekaman lama dipindahkan ke folder ${FOLDER_NAME}.`);
+  }
+  // baca isi folder → rekaman yang ada di folder tapi belum dikenal aplikasi ikut masuk riwayat
+  async function syncFromFolder() {
+    if (!folderActive()) return { missing: new Set() };
+    const known = new Map((await recAll().catch(() => [])).map((r) => [r.id, r]));
+    const seen = new Set();
+    for await (const [name, h] of F.dir.entries()) {
+      if (h.kind !== 'directory') continue;
+      try {
+        const data = JSON.parse(await (await (await h.getFileHandle('data.json')).getFile()).text());
+        if (!data.id) continue;
+        seen.add(data.id);
+        const k = known.get(data.id);
+        if (!k || k.dir !== name) { data.dir = name; data.inFolder = true; data.audio = null; await recPut(data); }
+      } catch { /* bukan folder rekaman */ }
+    }
+    const missing = new Set([...known.values()].filter((r) => r.inFolder && !seen.has(r.id)).map((r) => r.id));
+    return { missing };
+  }
 
   /* ================= NAVIGASI ================= */
   function go(view) {
@@ -418,6 +550,7 @@
   }
 
   async function startRec() {
+    if (F.dir && !F.ok) await ensurePerm(); // minta izin folder selagi masih ada klik pengguna
     if (!window.MediaRecorder || !navigator.mediaDevices) { toast('Browser ini tidak mendukung perekaman. Pakai Chrome/Edge/Safari terbaru.', 'err', 6000); return; }
     try {
       R.stream = await navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true, channelCount: 1 } });
@@ -473,7 +606,7 @@
       id: R.sid, created: now.getTime(), title: 'Rekaman ' + now.toLocaleString('id-ID', { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' }),
       duration, mime: R.mime, audio: blob, size: blob.size, status: 'baru', meta: { date: todayISO() }, live: $('#liveFinal').textContent.trim(),
     };
-    await recPut(rec);
+    await saveRec(rec);
     await chunkClear().catch(() => {});
     showPending(rec);
     toast('Rekaman tersimpan (' + fmt(duration) + ').');
@@ -559,7 +692,7 @@
         const blob = new Blob(list.map((c) => c.blob), { type: list[0].mime });
         const ts = +sid.slice(1) || Date.now();
         last = { id: sid, created: ts, title: 'Rekaman dipulihkan ' + new Date(ts).toLocaleString('id-ID', { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' }), duration: Math.max(...list.map((c) => c.sec || 0)), mime: list[0].mime, audio: blob, size: blob.size, status: 'baru', meta: { date: todayISO() } };
-        await recPut(last);
+        await saveRec(last);
       }
       await chunkClear(); $('#recoverCard').hidden = true;
       toast('Rekaman berhasil dipulihkan.'); if (last) showPending(last);
@@ -593,18 +726,24 @@
       id: 'f' + Date.now(), created: Date.now(), title: f.name.replace(/\.[^.]+$/, ''), duration, mime: f.type || 'audio/mpeg',
       audio: f, size: f.size, status: 'baru', meta: { date: todayISO() },
     };
-    await recPut(rec); showPending(rec);
+    await saveRec(rec); showPending(rec);
   };
 
   /* ---- kartu detail sebelum diproses ---- */
-  let current = null; let playerUrl = ''; let previewUrl = '';
+  let current = null;
+  const audioUrls = {};
+  async function loadAudioInto(rec, sel) {
+    if (audioUrls[sel]) URL.revokeObjectURL(audioUrls[sel]);
+    audioUrls[sel] = ''; $(sel).removeAttribute('src');
+    try { audioUrls[sel] = URL.createObjectURL(await getAudio(rec)); if (current === rec) $(sel).src = audioUrls[sel]; }
+    catch (e) { toast(friendlyError(e), 'err', 6000); }
+  }
   function showPending(rec) {
     current = rec;
     const m = rec.meta || {};
     $('#mTitle').value = m.title || ''; $('#mDate').value = m.date || todayISO(); $('#mPlace').value = m.place || '';
     $('#mLead').value = m.lead || ''; $('#mPeople').value = m.people || ''; $('#mContext').value = m.context || '';
-    if (previewUrl) URL.revokeObjectURL(previewUrl);
-    previewUrl = URL.createObjectURL(rec.audio); $('#previewAudio').src = previewUrl;
+    loadAudioInto(rec, '#previewAudio');
     $('#metaCard').hidden = false; $('#progressCard').hidden = true;
     go('rekam');
     setTimeout(() => $('#metaCard').scrollIntoView({ behavior: 'smooth', block: 'start' }), 50);
@@ -616,8 +755,8 @@
     };
     if (current.meta.title) current.title = current.meta.title;
   }
-  $('#btnSaveOnly').onclick = async () => { readMeta(); await recPut(current); $('#metaCard').hidden = true; toast('Tersimpan di Riwayat.'); go('riwayat'); };
-  $('#btnProcess').onclick = async () => { readMeta(); await recPut(current); process(current); };
+  $('#btnSaveOnly').onclick = async () => { readMeta(); await saveRec(current); $('#metaCard').hidden = true; toast('Tersimpan di Riwayat.'); go('riwayat'); };
+  $('#btnProcess').onclick = async () => { readMeta(); await saveRec(current); process(current); };
 
   /* ================= PROSES AI ================= */
   let abortCtl = null;
@@ -644,7 +783,7 @@
     try {
       if (isDemo()) return await demoProcess(rec, steps);
       // 1. audio → inline (kecil) atau File API (besar)
-      let blob = rec.audio, mime = geminiMime(rec.mime);
+      let blob = await getAudio(rec), mime = geminiMime(rec.mime);
       const audioPart = async () => {
         if (blob.size <= 12 * 1024 * 1024) return { inlineData: { mimeType: mime, data: await blobToB64(blob) } };
         if (!uploaded) uploaded = await uploadFile(blob, mime, signal);
@@ -665,7 +804,7 @@
           // format audio ditolak → ubah ke WAV lalu ulangi sekali
           if (!converted && e.status === 400 && /mime|unsupported|audio|format|invalid argument/i.test(e.message)) {
             converted = true; toast('Mengubah format audio agar bisa dibaca AI…', '', 5000);
-            blob = await toWav16k(rec.audio); mime = 'audio/wav'; uploaded = null; part = await audioPart(); wi--; continue;
+            blob = await toWav16k(await getAudio(rec)); mime = 'audio/wav'; uploaded = null; part = await audioPart(); wi--; continue;
           }
           throw e;
         }
@@ -681,20 +820,20 @@
       segs = cleanSegments(segs, dur);
       if (!segs.length) throw new Error('Tidak ada ucapan yang terdeteksi di rekaman ini.');
       rec.tr = { lang: summarizeLangs(segs, mainLang), segments: segs, target: S.target, model: S.model };
-      rec.status = 'transkrip'; await recPut(rec);
+      rec.status = 'transkrip'; await saveRec(rec);
 
       // 3. ringkasan
       rec.sum = await summarize(rec, signal);
       step++; setSteps(steps, step);
       rec.status = 'selesai'; if (!rec.meta.title && rec.sum.judul) rec.title = rec.sum.judul;
-      await recPut(rec);
+      await saveRec(rec, { outputs: true });
       step++; setSteps(steps, step);
       toast('Selesai! ✨');
       openResult(rec);
     } catch (e) {
       setSteps(steps, step, true);
       toast(friendlyError(e), 'err', 8000);
-      rec.status = rec.tr ? 'transkrip' : 'gagal'; rec.error = friendlyError(e); await recPut(rec).catch(() => {});
+      rec.status = rec.tr ? 'transkrip' : 'gagal'; rec.error = friendlyError(e); await saveRec(rec).catch(() => {});
       if (rec.tr) { toast('Transkrip sudah tersimpan. Ringkasan gagal: ' + friendlyError(e), 'err', 9000); openResult(rec); }
       else { $('#metaCard').hidden = false; }
     } finally {
@@ -770,7 +909,7 @@
       catatan: ['Ini adalah hasil contoh mode DEMO, bukan hasil AI dari rekamanmu.'],
     };
     rec.status = 'selesai'; if (!rec.meta.title) rec.title = rec.sum.judul;
-    await recPut(rec);
+    await saveRec(rec, { outputs: true });
     $('#btnProcess').disabled = false; abortCtl = null;
     toast('Selesai (mode DEMO).'); openResult(rec);
   }
@@ -790,14 +929,13 @@
         L.translated ? `<span class="badge tr">🌐 Diterjemahkan ke ${esc(rec.tr.target || 'Indonesia')}</span>` : '',
         `<span class="badge">${rec.tr.segments.length} segmen</span>`].join('')
       : '<span class="badge">Belum diproses</span>';
-    if (playerUrl) URL.revokeObjectURL(playerUrl);
-    playerUrl = URL.createObjectURL(rec.audio); $('#player').src = playerUrl;
+    loadAudioInto(rec, '#player');
     $('#showTr').closest('label').hidden = !L.translated;
     renderSummary(); renderTranscript(); renderSpeakers();
     subGo(rec.sum ? 'ringkasan' : 'transkrip');
     go('hasil');
   }
-  $('#rTitle').addEventListener('change', async () => { current.title = $('#rTitle').value.trim() || current.title; current.meta.title = current.title; await recPut(current); });
+  $('#rTitle').addEventListener('change', async () => { current.title = $('#rTitle').value.trim() || current.title; current.meta.title = current.title; await saveRec(current, { outputs: true }); });
 
   function renderSummary() {
     const rec = current, box = $('#sub-ringkasan');
@@ -805,7 +943,7 @@
       box.innerHTML = rec.tr ? '<p>Ringkasan belum dibuat.</p><button class="btn primary" id="btnSumOnly">✨ Buat ringkasan</button>' : '<p>Rekaman ini belum diproses.</p><button class="btn primary" id="btnProcNow">✨ Proses sekarang</button>';
       const b1 = $('#btnSumOnly'); if (b1) b1.onclick = async () => {
         b1.disabled = true; b1.textContent = 'Membuat ringkasan…';
-        try { rec.sum = await summarize(rec); rec.status = 'selesai'; await recPut(rec); renderSummary(); } catch (e) { toast(friendlyError(e), 'err', 7000); b1.disabled = false; b1.textContent = '✨ Buat ringkasan'; }
+        try { rec.sum = await summarize(rec); rec.status = 'selesai'; await saveRec(rec, { outputs: true }); renderSummary(); } catch (e) { toast(friendlyError(e), 'err', 7000); b1.disabled = false; b1.textContent = '✨ Buat ringkasan'; }
       };
       const b2 = $('#btnProcNow'); if (b2) b2.onclick = () => showPending(rec);
       return;
@@ -833,7 +971,7 @@
     $('#btnWord2').onclick = exportWord;
     $('#btnReSum').onclick = async (e) => {
       const b = e.target; b.disabled = true; b.textContent = 'Membuat ulang…';
-      try { rec.sum = await summarize(rec); await recPut(rec); renderSummary(); toast('Ringkasan diperbarui.'); }
+      try { rec.sum = await summarize(rec); await saveRec(rec, { outputs: true }); renderSummary(); toast('Ringkasan diperbarui.'); }
       catch (err) { toast(friendlyError(err), 'err', 7000); b.disabled = false; b.textContent = '🔄 Buat ulang ringkasan'; }
     };
     void m;
@@ -880,7 +1018,7 @@
     $$('#speakerInputs input').forEach((inp) => inp.addEventListener('change', async () => {
       rec.speakers = rec.speakers || {};
       if (inp.value.trim()) rec.speakers[inp.dataset.spk] = inp.value.trim(); else delete rec.speakers[inp.dataset.spk];
-      await recPut(rec); renderTranscript(); toast('Nama pembicara disimpan. Klik "Buat ulang ringkasan" agar ringkasan ikut memakai nama ini.', '', 5000);
+      await saveRec(rec, { outputs: true }); renderTranscript(); toast('Nama pembicara disimpan. Klik "Buat ulang ringkasan" agar ringkasan ikut memakai nama ini.', '', 5000);
     }));
   }
 
@@ -987,7 +1125,7 @@
   $('#btnAudio').onclick = () => {
     if (!current) return;
     const ext = /mp4|m4a|aac/.test(current.mime) ? 'm4a' : /ogg/.test(current.mime) ? 'ogg' : /mpeg|mp3/.test(current.mime) ? 'mp3' : /wav/.test(current.mime) ? 'wav' : 'webm';
-    download(current.audio, `${safeName(current.title)}.${ext}`);
+    getAudio(current).then((a) => download(a, `${safeName(current.title)}.${ext}`));
   };
   $('#btnCopySum').onclick = async () => {
     if (!current || !current.sum) return;
@@ -1006,13 +1144,16 @@
 
   /* ================= RIWAYAT ================= */
   async function renderHistory() {
+    let missing = new Set();
+    try { missing = (await syncFromFolder()).missing; } catch (e) { toast('Gagal membaca folder: ' + e.message, 'err'); }
     const list = (await recAll().catch(() => [])).sort((a, b) => b.created - a.created);
     const st = { baru: '⚪ Belum diproses', transkrip: '🟡 Transkrip saja', selesai: '🟢 Selesai', gagal: '🔴 Gagal' };
     $('#histList').innerHTML = list.length ? list.map((r) => `
       <div class="card hist" data-id="${esc(r.id)}">
         <div class="info" data-open="${esc(r.id)}"><b>${esc(r.title)}</b>
           <div class="muted small">${esc(new Date(r.created).toLocaleString('id-ID', { dateStyle: 'medium', timeStyle: 'short' }))} · ${fmt(r.duration)} · ${(r.size / 1048576).toFixed(1)} MB</div>
-          <div class="st">${st[r.status] || r.status}${r.status === 'gagal' && r.error ? ' — ' + esc(r.error) : ''}</div></div>
+          <div class="st">${st[r.status] || r.status}${r.status === 'gagal' && r.error ? ' — ' + esc(r.error) : ''}</div>
+          <div class="muted small">${missing.has(r.id) ? '⚠️ Folder rekaman tidak ditemukan (dipindah/dihapus?)' : r.inFolder ? '📁 ' + esc(FOLDER_NAME + '/' + r.dir) : '📱 Memori aplikasi'}</div></div>
         <button class="icon-btn" data-del="${esc(r.id)}" aria-label="Hapus">🗑</button>
       </div>`).join('') : '<div class="card empty">Belum ada rekaman.</div>';
     $$('[data-open]').forEach((el) => el.onclick = async () => {
@@ -1020,16 +1161,64 @@
       if (r.tr) openResult(r); else showPending(r);
     });
     $$('[data-del]').forEach((el) => el.onclick = async () => {
-      if (!confirm('Hapus rekaman ini beserta transkrip & ringkasannya dari perangkat? Tidak bisa dibatalkan.')) return;
-      await recDel(el.dataset.del);
+      const r = await recGet(el.dataset.del); if (!r) return;
+      const msg = r.inFolder ? `Hapus rekaman ini beserta foldernya "${r.dir}" di folder ${FOLDER_NAME} (audio, Word, subtitle)?` : 'Hapus rekaman ini beserta transkrip & ringkasannya dari perangkat?';
+      if (!confirm(msg + ' Tidak bisa dibatalkan.')) return;
+      try { await deleteRec(r); } catch (e) { toast('Gagal menghapus: ' + e.message, 'err'); return; }
       if (current && current.id === el.dataset.del) { current = null; $('#hasil').hidden = true; $('#hasilEmpty').hidden = false; }
       renderHistory();
     });
   }
 
   /* ================= MULAI ================= */
+  /* ---- UI folder ---- */
+  function updateFolderUI() {
+    $('#permCard').hidden = !(F.dir && !F.ok);
+    const box = $('#sFolder');
+    if (!canPickFolder) {
+      box.textContent = '📱 Memori aplikasi — browser ini belum bisa memilih folder (pakai Chrome/Edge untuk fitur folder).';
+      $('#sFolderPick').hidden = true;
+    } else if (!F.dir) {
+      box.textContent = '📱 Memori aplikasi (belum memilih folder).';
+    } else {
+      box.textContent = `${S.parentName ? S.parentName + ' / ' : ''}${F.dir.name}${F.ok ? ' ✅' : ' — ⚠️ belum diizinkan'}`;
+    }
+  }
+  async function doPickFolder() {
+    try {
+      await pickFolder();
+      $('#setupBg').hidden = true; updateFolderUI();
+      toast(`Folder siap: ${S.parentName ? S.parentName + '/' : ''}${FOLDER_NAME}`);
+      if (!$('#view-riwayat').hidden) renderHistory();
+    } catch (e) {
+      if (e.name === 'AbortError') return;
+      toast(e.name === 'SecurityError' || /system|restricted/i.test(e.message)
+        ? 'Folder itu tidak boleh dipakai (folder sistem). Pilih Documents atau buat folder baru di picker.'
+        : 'Gagal memilih folder: ' + e.message, 'err', 7000);
+    }
+  }
+  $('#btnPerm').onclick = async () => {
+    if (await ensurePerm()) { toast('Akses folder diizinkan.'); await migrateToFolder(); if (!$('#view-riwayat').hidden) renderHistory(); }
+    else toast('Akses folder ditolak.', 'err');
+  };
+  $('#sFolderPick').onclick = doPickFolder;
+  $('#setupPick').onclick = doPickFolder;
+  $('#setupSkip').onclick = () => { S.setupDone = true; saveSettings(); $('#setupBg').hidden = true; updateFolderUI(); };
+  $('#setupOk').onclick = $('#setupSkip').onclick;
+  function showSetup() {
+    $('#setupYes').hidden = !canPickFolder; $('#setupNo').hidden = canPickFolder;
+    $('#setupTip').textContent = isMobile
+      ? 'Di HP: buka folder tujuan (mis. Documents atau kartu SD), ketuk "Gunakan folder ini" lalu "Izinkan". Folder utama penyimpanan dan folder Download tidak boleh dipilih langsung oleh Android — buat/pilih subfolder di dalamnya.'
+      : 'Contoh: pilih Documents atau D:\\. Folder "Amajing Notulen" dibuat otomatis di dalamnya.';
+    $('#setupBg').hidden = false;
+  }
+
   checkKey();
   checkRecovery();
+  folderInit().then(() => {
+    updateFolderUI();
+    if (!S.setupDone && !/[?&]demo=1/.test(location.search)) showSetup();
+  });
   if (navigator.storage && navigator.storage.persist) navigator.storage.persist().catch(() => {});
   if ('serviceWorker' in navigator && location.protocol !== 'file:') navigator.serviceWorker.register('sw.js').catch(() => {});
   // uji otomatis: ?demo=1 membuka hasil contoh
@@ -1041,5 +1230,5 @@
       current = rec; await recPut(rec); await process(rec); S.key = prevKey;
     })();
   }
-  window.__notulen = { buildDocx, buildSubs, get current() { return current; } };
+  window.__notulen = { buildDocx, buildSubs, F, saveRec, syncFromFolder, get current() { return current; } };
 })();
