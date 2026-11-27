@@ -5,6 +5,7 @@
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <title>Amajing Notulen — Perekam, Transkrip, Ringkasan & Terjemahan Rapat</title>
 <meta name="description" content="Rekam rapat, dapatkan transkrip + subtitle, terjemahan otomatis ke Bahasa Indonesia, ringkasan notulen, dan unduh sebagai Word. Dari Amajing Labs.">
+<meta name="robots" content="noindex, nofollow">
 <meta name="theme-color" content="#14161c">
 <link rel="manifest" href="manifest.json">
 <link rel="icon" href="brand/ikon.svg" type="image/svg+xml">
@@ -165,6 +166,8 @@
   <a href="https://forms.gle/fZAtNMCwKqhQhgpKA" target="_blank" rel="noopener">💬 Kirim masukan</a>
   <span class="dot">·</span>
   <a href="https://saweria.co/amajinglabs" target="_blank" rel="noopener">☕ Traktir kopi</a>
+  <span class="dot" data-inst>·</span>
+  <a href="#" id="installLink" data-inst>⬇️ Instal</a>
 </footer>
 
 <!-- ============ PENGATURAN ============ -->
@@ -224,6 +227,18 @@
       <p class="muted small">Untuk menyimpan file Word, subtitle, atau audio ke penyimpanan HP, pakai tombol <b>Unduh</b> di halaman Hasil — di iPhone pilih <i>Simpan ke File</i> lalu folder "Amajing Notulen". Agar bisa memilih folder otomatis, buka aplikasi ini di <b>Chrome</b> (Android/laptop) atau <b>Edge</b>.</p>
       <button class="btn primary wide" id="setupOk">Mengerti</button>
     </div>
+  </div>
+</div>
+
+<!-- ============ CARA INSTAL ============ -->
+<div class="sheet-bg" id="installBg" hidden>
+  <div class="sheet" role="dialog" aria-modal="true" aria-labelledby="instTitle">
+    <div class="sheet-head"><h3 id="instTitle">⬇️ Instal Amajing Notulen</h3><button class="icon-btn" id="instClose" aria-label="Tutup">✕</button></div>
+    <p>Pasang di layar utama supaya terbuka seperti aplikasi biasa (tanpa bilah browser, bisa dibuka offline).</p>
+    <p><b>📱 Android (Chrome):</b> ketuk menu <b>⋮</b> di kanan atas → <b>Instal aplikasi</b> / <b>Tambahkan ke layar utama</b>.</p>
+    <p><b>🍎 iPhone/iPad (Safari):</b> ketuk tombol <b>Bagikan</b> (kotak dengan panah ke atas) → <b>Tambah ke Layar Utama</b>.</p>
+    <p><b>💻 Laptop (Chrome/Edge):</b> klik ikon <b>Instal</b> di ujung kanan kolom alamat, atau menu <b>⋮</b> → <b>Instal Amajing Notulen</b>.</p>
+    <button class="btn primary wide" id="instOk">Mengerti</button>
   </div>
 </div>
 

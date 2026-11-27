@@ -4,7 +4,7 @@
  * supaya tidak hilang kalau HP/browser mati di tengah rapat. */
 (function () {
   'use strict';
-  const VERSION = '1.1.0';
+  const VERSION = '1.2.0';
   const GEM = 'https://generativelanguage.googleapis.com/v1beta/';
   const GEM_UP = 'https://generativelanguage.googleapis.com/upload/v1beta/files';
 
@@ -1221,6 +1221,25 @@
   });
   if (navigator.storage && navigator.storage.persist) navigator.storage.persist().catch(() => {});
   if ('serviceWorker' in navigator && location.protocol !== 'file:') navigator.serviceWorker.register('sw.js').catch(() => {});
+
+  /* ---- Instal aplikasi (PWA) ---- */
+  let deferredPrompt = null;
+  const isInstalled = () => matchMedia('(display-mode: standalone)').matches || navigator.standalone === true;
+  const hideInstall = () => $$('[data-inst]').forEach((el) => { el.hidden = true; });
+  if (isInstalled()) hideInstall();
+  window.addEventListener('beforeinstallprompt', (e) => { e.preventDefault(); deferredPrompt = e; });
+  window.addEventListener('appinstalled', () => { hideInstall(); toast('✅ Amajing Notulen terpasang!'); });
+  $('#installLink').onclick = async (e) => {
+    e.preventDefault();
+    if (!deferredPrompt) { $('#installBg').hidden = false; return; } // iPhone / browser tanpa prompt → panduan
+    deferredPrompt.prompt();
+    const choice = await deferredPrompt.userChoice.catch(() => null);
+    deferredPrompt = null;
+    if (choice && choice.outcome === 'accepted') hideInstall();
+  };
+  $('#instClose').onclick = () => { $('#installBg').hidden = true; };
+  $('#instOk').onclick = $('#instClose').onclick;
+  $('#installBg').addEventListener('click', (e) => { if (e.target.id === 'installBg') $('#installBg').hidden = true; });
   // uji otomatis: ?demo=1 membuka hasil contoh
   if (/[?&]demo=1/.test(location.search)) {
     (async () => {
